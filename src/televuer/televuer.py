@@ -12,7 +12,8 @@ from typing import Literal
 
 class TeleVuer:
     def __init__(self, use_hand_tracking: bool, binocular: bool=True, img_shape: tuple=None, display_fps: float=30.0,
-                       display_mode: Literal["immersive", "pass-through", "ego"]="immersive", zmq: bool=False, webrtc: bool=False, webrtc_url: str=None, 
+                       display_mode: Literal["immersive", "pass-through", "ego", "immersive-wrist"]="immersive", zmq: bool=False, webrtc: bool=False, webrtc_url: str=None, 
+                       left_wrist_webrtc_url: str=None, right_wrist_webrtc_url: str=None,
                        cert_file: str=None, key_file: str=None):
         """
         TeleVuer class for OpenXR-based XR teleoperate applications.
@@ -99,8 +100,14 @@ class TeleVuer:
         self.zmq = zmq
         self.webrtc = webrtc
         self.webrtc_url = webrtc_url
+        self.left_wrist_webrtc_url = left_wrist_webrtc_url
+        self.right_wrist_webrtc_url = right_wrist_webrtc_url
 
-        if self.display_mode == "immersive":
+        if self.display_mode == "immersive-wrist":
+            if not self.webrtc:
+                raise ValueError("[TeleVuer] immersive-wrist mode requires webrtc=True.")
+            fn = self.main_image_monocular_webrtc_wrist_overlay
+        elif self.display_mode == "immersive":
             if self.webrtc:
                 fn = self.main_image_binocular_webrtc if self.binocular else self.main_image_monocular_webrtc
             elif self.zmq:
@@ -208,7 +215,7 @@ class TeleVuer:
     def close(self):
         self.process.terminate()
         self.process.join(timeout=0.5)
-        if self.display_mode in ("immersive", "ego") and not self.webrtc:
+        if self.display_mode in ("immersive", "ego", "immersive-wrist") and not self.webrtc:
             self.stop_writer_event.set()
             self.new_frame_event.set()
             self.writer_thread.join(timeout=0.5)
@@ -647,6 +654,76 @@ class TeleVuer:
                 ),
                 to="bgChildren",
             )
+            await asyncio.sleep(1.0 / self.display_fps)
+
+    ## immersive-wrist MODE
+    async def main_image_monocular_webrtc_wrist_overlay(self, session):
+        """Monocular WebRTC main view with left/right wrist camera overlays in the upper corners."""
+        if self.use_hand_tracking:
+            session.upsert(
+                Hands(
+                    stream=True,
+                    key="hands",
+                    hideLeft=True,
+                    hideRight=True
+                ),
+                to="bgChildren",
+            )
+        else:
+            session.upsert(
+                MotionControllers(
+                    stream=True,
+                    key="motionControllers",
+                    left=True,
+                    right=True,
+                ),
+                to="bgChildren",
+            )
+
+        # Main camera (large, centered background)
+        session.upsert(
+            WebRTCVideoPlane(
+                src=self.webrtc_url,
+                iceServer=None,
+                iceServers=[],
+                key="video-main",
+                aspect=self.aspect_ratio,
+                height=7,
+            ),
+            to="bgChildren",
+        )
+
+        # Wrist overlay items to add
+        overlay_items = []
+        if self.left_wrist_webrtc_url:
+            overlay_items.append(
+                WebRTCVideoPlane(
+                    src=self.left_wrist_webrtc_url,
+                    iceServer=None,
+                    iceServers=[],
+                    key="video-left-wrist",
+                    aspect=4/3,
+                    height=1.5,
+                    position=[-2.8, 2.4, 0],
+                )
+            )
+        if self.right_wrist_webrtc_url:
+            overlay_items.append(
+                WebRTCVideoPlane(
+                    src=self.right_wrist_webrtc_url,
+                    iceServer=None,
+                    iceServers=[],
+                    key="video-right-wrist",
+                    aspect=4/3,
+                    height=3,
+                    position=[10, 2.4, 0],
+                )
+            )
+
+        if overlay_items:
+            session.upsert(overlay_items, to="bgChildren")
+
+        while True:
             await asyncio.sleep(1.0 / self.display_fps)
 
     ## pass-through MODE
